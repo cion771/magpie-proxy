@@ -59,11 +59,10 @@ test("接管与还原 Magpie settings.json：完整保留其他字段与用户�
       sync: { mode: "keep", target: null },
     };
 
-    const dedicatedPorts = new Map([
-      [targetKey({ kind: "node", subId: "sub_1", nodeName: "日本 01" }), 18201],
-    ]);
+    const nodeKey = targetKey({ kind: "node", subId: "sub_1", nodeName: "日本 01" });
+    const routeUsers = new Map([[nodeKey, "mp-n-abc1234567"]]);
 
-    const { backup } = await applyToMagpieSettings(cfg, { mainPort: 17890, dedicatedPorts }, dir);
+    const { backup } = await applyToMagpieSettings(cfg, { mainPort: 17890, gatewayPassword: cfg.gatewayPassword, routeUsers }, dir);
     assert.equal(backup.proxy, "http://127.0.0.1:7890");
     assert.equal(backup.pluginProxy, "direct");
     assert.equal(backup.syncProxy, "socks5://127.0.0.1:1080");
@@ -92,6 +91,16 @@ test("接管与还原 Magpie settings.json：完整保留其他字段与用户�
       assert.equal(u.username, "", "NamedProxy.url 不得内嵌用户名");
       assert.equal(u.password, "", "NamedProxy.url 不得内嵌密码");
     }
+
+    const mainSynced = afterApply.proxies.find((p) => p.id === "mp_main");
+    assert.equal(mainSynced.url, "http://127.0.0.1:17890");
+    assert.equal(mainSynced.user, "mp-main");
+    assert.equal(mainSynced.pass, cfg.gatewayPassword);
+
+    const nodeSynced = afterApply.proxies.find((p) => p.id.startsWith("mp_node_"));
+    assert.equal(nodeSynced.url, "http://127.0.0.1:17890");
+    assert.equal(nodeSynced.user, "mp-n-abc1234567");
+    assert.equal(nodeSynced.pass, cfg.gatewayPassword);
 
     const extSynced = afterApply.proxies.find((p) => p.id.startsWith("mp_ext_"));
     assert.equal(extSynced.name, "Magpie Proxy · 公司代理 (2)");

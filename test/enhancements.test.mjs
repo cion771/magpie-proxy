@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { buildMihomoRuntimePlan, targetKey } from "../lib/mihomo.mjs";
+import { buildMihomoRuntimePlan, findFreePort, MAIN_GATEWAY_USER, MihomoRunner, targetKey } from "../lib/mihomo.mjs";
 import { resolveOutboundInterface } from "../lib/network.mjs";
 import { buildExitIpGroups, isInFailoverCooldown, isPublicIPv4, targetCountryKey } from "../lib/probe.mjs";
 import { startServer, TOKEN_HEADER } from "../lib/server.mjs";
@@ -57,11 +58,13 @@ test("Mihomo 运行时配置包含显式 DNS、interface-name，并剥离订阅�
     assert.equal(plan.doc.proxies[0]["interface-name"], undefined);
     // 198.51.100.1 is non-public so no ip-group should be generated
     assert.equal(plan.exitIpGroups.length, 0);
-    // isolated probe listener exists and uses IN-USER rules
-    const probeListener = plan.doc.listeners.find((l) => l.name === "mp_probe_mixed");
-    assert.ok(probeListener);
-    assert.equal(probeListener.listen, "127.0.0.1");
-    assert.ok(probeListener.users.length >= 2);
+    // single shared listener hosts both named route users and internal probe users
+    assert.equal(plan.doc.listeners.length, 1);
+    const mainListener = plan.doc.listeners[0];
+    assert.equal(mainListener.name, "mp_main_mixed");
+    assert.equal(mainListener.listen, "127.0.0.1");
+    assert.ok(mainListener.users.some((u) => u.username === "mp-main"));
+    assert.ok(mainListener.users.some((u) => u.username.startsWith("p_")));
     assert.ok(plan.doc.rules.some((r) => r.startsWith("IN-USER,p_")));
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
@@ -252,6 +255,69 @@ test("HTTP API 新增路由鉴权、流量查询清零及新设置字段保存",
     assert.equal(state.config.probeTargets[0].id, "openai");
   } finally {
     await handle.close();
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("真实 Mihomo 单端口 IN-USER 鉴权：未认证返回 407，携带 mp-main 可通过 CONNECT 访问本地直连目标", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "mp-inuser-e2e-"));
+  const targetSrv = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("ok-in-user");
+  });
+  await new Promise((r) => targetSrv.listen(0, "127.0.0.1", r));
+  const targetPort = targetSrv.address().port;
+  const proxyPort = await findFreePort();
+  const runner = new MihomoRunner(tmpDir);
+
+  try {
+    await saveSubscriptionProxies(
+      "sub_e2e",
+      [{ name: "Dummy", type: "socks5", server: "127.0.0.1", port: 20444 }],
+      tmpDir,
+    );
+    const cfg = normalizeConfig({
+      enabled: true,
+      proxyPort,
+      interfaceMode: "none",
+      subscriptions: [{ id: "sub_e2e", name: "E2E", url: "", nodeNames: ["Dummy"] }],
+      mainTarget: { kind: "node", subId: "sub_e2e", nodeName: "Dummy" },
+    });
+    const plan = await runner.start(cfg);
+    assert.equal(plan.doc.listeners.length, 1);
+
+    const tryConnect = (authHeader) => new Promise((resolve, reject) => {
+      const headers = { Host: `127.0.0.1:${targetPort}` };
+      if (authHeader) headers["Proxy-Authorization"] = authHeader;
+      const req = http.request({
+        host: "127.0.0.1",
+        port: proxyPort,
+        method: "CONNECT",
+        path: `127.0.0.1:${targetPort}`,
+        headers,
+        timeout: 4000,
+      });
+      req.on("connect", (res, sock) => {
+        sock.destroy();
+        resolve(res.statusCode);
+      });
+      req.on("response", (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+
+    const unauthStatus = await tryConnect("");
+    assert.equal(unauthStatus, 407);
+
+    const authHeader = `Basic ${Buffer.from(`${MAIN_GATEWAY_USER}:${cfg.gatewayPassword}`).toString("base64")}`;
+    const authedStatus = await tryConnect(authHeader);
+    assert.equal(authedStatus, 200);
+  } finally {
+    await runner.stop();
+    await new Promise((r) => targetSrv.close(r));
     await rm(tmpDir, { recursive: true, force: true });
   }
 });
