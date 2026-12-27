@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { ProxyEngine } from "../lib/engine.mjs";
+import { readMagpieSettings } from "../lib/magpie-sync.mjs";
 import { buildMihomoRuntimePlan, findFreePort, MAIN_GATEWAY_USER, MihomoRunner, targetKey } from "../lib/mihomo.mjs";
 import { resolveOutboundInterface } from "../lib/network.mjs";
 import { buildExitIpGroups, isInFailoverCooldown, isPublicIPv4, targetCountryKey } from "../lib/probe.mjs";
@@ -318,6 +320,80 @@ test("真实 Mihomo 单端口 IN-USER 鉴权：未认证返回 407，携带 mp-m
   } finally {
     await runner.stop();
     await new Promise((r) => targetSrv.close(r));
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("回归：迁移缺少 gatewayPassword 的旧配置时立即持久化且重启不轮换凭据", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "mp-migrate-pw-"));
+  const proxyPort = await findFreePort();
+  const dataDir = path.join(tmpDir, "magpie-proxy");
+  await mkdir(dataDir, { recursive: true });
+  await saveSubscriptionProxies(
+    "sub_mig",
+    [{ name: "Node A", type: "socks5", server: "127.0.0.1", port: 20555 }],
+    tmpDir,
+  );
+  // 模拟旧版已启用配置：没有 gatewayPassword，且 magpieBackup.owned 已有 @mp_main
+  const legacyConfig = {
+    version: 1,
+    enabled: true,
+    proxyPort,
+    interfaceMode: "none",
+    mainTarget: { kind: "node", subId: "sub_mig", nodeName: "Node A" },
+    scopes: {
+      api: { mode: "follow", target: null },
+      plugin: { mode: "follow", target: null },
+      update: { mode: "follow", target: null },
+      sync: { mode: "keep", target: null },
+    },
+    rules: [],
+    externalProxies: [],
+    subscriptions: [{ id: "sub_mig", name: "Legacy", url: "", updatedAt: 1, nodeNames: ["Node A"] }],
+    syncNamedProxies: true,
+    pinnedNodes: [],
+    magpieBackup: {
+      proxy: "",
+      pluginProxy: "",
+      updateProxy: "",
+      syncProxy: "",
+      capturedAt: 1,
+      owned: {
+        proxy: { written: "@mp_main" },
+        pluginProxy: { written: "@mp_main" },
+        updateProxy: { written: "@mp_main" },
+      },
+    },
+  };
+  await writeFile(path.join(dataDir, "config.json"), JSON.stringify(legacyConfig, null, 2), "utf8");
+  await writeFile(
+    path.join(tmpDir, "settings.json"),
+    JSON.stringify({ proxy: "@mp_main", pluginProxy: "@mp_main", updateProxy: "@mp_main" }, null, 2),
+    "utf8",
+  );
+
+  const engine1 = new ProxyEngine({ configDir: tmpDir });
+  let engine2 = null;
+  try {
+    await engine1.init();
+    const saved1 = JSON.parse(await readFile(path.join(dataDir, "config.json"), "utf8"));
+    assert.ok(typeof saved1.gatewayPassword === "string" && saved1.gatewayPassword.length >= 16);
+    const settings1 = await readMagpieSettings(tmpDir);
+    const mpMain1 = settings1.proxies.find((p) => p.id === "mp_main");
+    assert.equal(mpMain1.pass, saved1.gatewayPassword);
+    await engine1.shutdown();
+
+    // 模拟宿主重启：再次加载配置并发布到 Magpie，凭据必须保持完全一致
+    engine2 = new ProxyEngine({ configDir: tmpDir });
+    await engine2.init();
+    const saved2 = JSON.parse(await readFile(path.join(dataDir, "config.json"), "utf8"));
+    const settings2 = await readMagpieSettings(tmpDir);
+    const mpMain2 = settings2.proxies.find((p) => p.id === "mp_main");
+    assert.equal(saved2.gatewayPassword, saved1.gatewayPassword);
+    assert.equal(mpMain2.pass, mpMain1.pass);
+  } finally {
+    await engine1.shutdown().catch(() => {});
+    if (engine2) await engine2.shutdown().catch(() => {});
     await rm(tmpDir, { recursive: true, force: true });
   }
 });
