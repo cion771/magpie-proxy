@@ -321,7 +321,8 @@ h2 {
   margin-bottom: 10px;
 }
 
-.node-meta {
+.node-meta,
+.node-services {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;

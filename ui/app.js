@@ -877,6 +877,8 @@
           metaRow.appendChild(rPill);
         }
         const svcs = serviceChecks[key] || {};
+        const svcRow = document.createElement("div");
+        svcRow.className = "node-services";
         for (const pt of enabledProbes) {
           const sr = svcs[pt.id];
           if (!sr) continue;
@@ -884,7 +886,7 @@
           sp.className = `pill ${sr.ok ? "pill-safe" : "pill-err"}`;
           sp.title = sr.ok ? `${pt.name}: ${sr.ms} ms` : `${pt.name}: ${sr.err || "不可达"}`;
           sp.textContent = `${pt.name.split("/")[0].trim()} ${sr.ok ? "✓" : "✕"}`;
-          metaRow.appendChild(sp);
+          svcRow.appendChild(sp);
         }
 
         const foot = document.createElement("div");
@@ -944,6 +946,7 @@
 
         card.append(top);
         if (metaRow.childNodes.length) card.append(metaRow);
+        if (svcRow.childNodes.length) card.append(svcRow);
         card.append(foot);
         grid.appendChild(card);
       }
