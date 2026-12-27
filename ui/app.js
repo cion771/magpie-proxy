@@ -616,7 +616,9 @@
     nk.textContent = `已同步到 Magpie 的命名代理（共 ${managed.length} 个，可在供应商/账号编辑器中选用）`;
     const nv = document.createElement("div");
     nv.className = "v";
-    nv.textContent = managed.length ? managed.map((p) => `${p.name} → ${p.url}`).join("  |  ") : "暂无（开启总开关且启用命名代理同步后自动生成）";
+    nv.textContent = managed.length
+      ? managed.map((p) => `${p.name} → ${p.url}${p.user ? ` (${p.user})` : ""}`).join("  |  ")
+      : "暂无（开启总开关且启用命名代理同步后自动生成）";
     namedBox.append(nk, nv);
     snapEl.appendChild(namedBox);
   }

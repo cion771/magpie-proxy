@@ -126,7 +126,7 @@ test('回归：内核崩溃自动恢复同端口，手动关闭后不再启动',
   t.diagnostic(`内核恢复用时 ${Date.now()-started} ms`);
   assert.equal(second.runtime.running,true);
   assert.equal(second.runtime.targetSynced,true);
-  assert.deepEqual(second.runtime.dedicatedPorts,first.runtime.dedicatedPorts);
+  assert.deepEqual(second.runtime.routeUsers,first.runtime.routeUsers);
   e.mihomo.child.kill();
   await waitFor(()=>e.recovering);
   await e.toggle(false);

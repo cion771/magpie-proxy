@@ -1,56 +1,57 @@
-# Magpie Proxy — Magpie 专属代理插件
+# Magpie Proxy
 
-只代理 **Magpie 内部网络连接** 的专用代理插件，绝不修改操作系统代理、不改动环境变量、不开启 TUN 虚拟网卡，不会影响电脑上的其他软件。
+只代理 **Magpie 内部网络连接** 的专属代理插件。不修改系统代理、不改动环境变量、不开启 TUN，不影响电脑上的其他软件。
 
-## 核心能力
+## 主要功能
 
-- **严格隔离（仅限 Magpie 内部）**
-  - 本地代理仅绑定 `127.0.0.1`（`allow-lan: false`、`tun.enable: false`）。
-  - 仅原子更新 Magpie 自身的 `~/.config/magpie/settings.json`（`proxy` / `pluginProxy` / `updateProxy` / `syncProxy` / `proxies`），完整保留原有设置与用户自建命名代理。
-  - 首次开启时自动备份原代理配置，关闭总开关或点击「停用并还原原设置」即可精准还原。
-- **双引擎支持（Mihomo 内核 + 纯 JS 轻量兜底）**
-  - **订阅 / 多协议节点（Mihomo）**：支持导入 Clash YAML 订阅、Base64 订阅及 `vless://`、`vmess://`、`trojan://`、`ss://`、`hysteria2://` / `hy2://`、`tuic://`、`socks5://`、`http://` 链接；支持单节点与批量延迟测速、零断连热切换主出口。
-  - **外部 HTTP / HTTPS / SOCKS5 代理**：可直接接入已有本地或远程代理端口；即使本机无 `mihomo` 二进制，内置纯 JS 轻量分流引擎也能独立提供按域名/用途分流。
-- **完整分流控制**
-  - **按用途分流**：独立配置「模型与 API 请求 (`proxy`)」「插件与内核下载 (`pluginProxy`)」「Magpie 自动更新 (`updateProxy`)」「配置同步与备份 (`syncProxy`)」。
-  - **按域名 / 供应商分流**：内置常见海内外 AI 供应商规则模板，并自动读取 Magpie 已配置供应商一键添加规则（支持 `DOMAIN-SUFFIX` / `DOMAIN` / `DOMAIN-KEYWORD` / `IP-CIDR`，动作支持 `走主代理` / `直连` / `指定出口` / `拒绝`）。
-  - **同步到 Magpie 命名代理**：自动将分流主入口、外部代理和星标订阅节点同步为 `mp_*` 命名代理，可直接在 Magpie「供应商设置」或「账号设置」里单独指定节点。
-- **稳定运行与配置保护**
-  - 启动、内核恢复和节点切换时核对实际选中出口，界面区分「实际使用」与「已保存」；切换失败保留原出口。
-  - 内核意外退出时自动恢复并优先复用专用端口；节点、订阅或规则引用失效时阻止静默直连，保留上次有效配置。
-  - 按字段记录接管归属，关闭或解除接管时只还原仍由插件写入的值，不覆盖用户后来修改的 Magpie 代理设置。
-- **原生融入 Magpie**
-  - 在 Magpie 侧边栏新增「代理」页面，自动继承 Magpie 明暗主题与字体，兼容桌面客户端与 `magpie web`。
-  - 自带轻量无侵入 `hooks.mjs`，托盘启动 Magpie 后无需先打开页面，首个模型请求到来时即可自动拉起本地代理服务。
+- **严格隔离，安全可靠**
+  - 本地代理仅监听 `127.0.0.1`（关闭 `allow-lan` 与 TUN），所有代理请求均需认证。
+  - 只修改 Magpie 自身的 `settings.json`，开启前自动备份，关闭或卸载时按归属精准还原，不覆盖用户手动修改的设置。
+- **单端口 `IN-USER` 共享网关**
+  - 主分流入口、星标节点、指定用途节点和内部探测共用同一本地端口，通过用户名（`mp-main` / `mp-n-*`）路由隔离，避免端口膨胀。
+  - 自动将主入口、外部代理和星标节点同步为 Magpie 命名代理（`mp_*`），可在供应商或账号设置里直接下拉选用。
+- **防本机 TUN 回环**
+  - 支持自动探测并绑定物理出站网卡（`interface-name`），显式配置 DNS（`redir-host`），避免与本机 Clash / Mihomo TUN 冲突或回环。
+- **多协议订阅与双引擎**
+  - 支持导入 Clash YAML 订阅、Base64 订阅、本地配置文件，以及 `vless`、`vmess`、`trojan`、`ss`、`ssr`、`hysteria2`、`hysteria`、`tuic`、`anytls`、`socks5`、`http` 链接。
+  - 支持接入外部 HTTP / HTTPS / SOCKS5 代理；无 `mihomo` 时可自动回退到内置轻量 JS 分流引擎。
+- **按用途与域名分流**
+  - 独立配置模型请求（`proxy`）、插件下载（`pluginProxy`）、自动更新（`updateProxy`）和同步备份（`syncProxy`）。
+  - 内置海内外常见 AI 服务分流预设，支持按域名后缀、精确域名、关键词和 IP 段自定义规则。
+- **出口 IP 核验与业务级探测**
+  - 测速时同步核验节点真实公网出口 IPv4 与地区（过滤 `198.18.0.0/15` fake-ip 及内网段），同订阅下相同出口 IP 的多协议节点可自动合并为 `url-test` 组。
+  - 内置 ChatGPT / Claude / Gemini 连通性探测与高风控关键词过滤，支持可选的自动故障转移（关闭 / 仅同区 / 允许跨区）。
+- **实时流量监控**
+  - 内置「流量监控」页面，实时展示累计上传/下载、当前网速、活跃连接、出站节点流量排行与最近连接记录，支持筛选与清零。
 
-## 安装到 Magpie
+## 安装方法
+
+### 方式一：Windows 一键安装（推荐）
+
+1. 从 [GitHub Releases](https://github.com/cion771/magpie-proxy/releases) 下载最新的 `magpie-proxy-v*-win64.zip`（已内置 `bin/mihomo.exe`，开箱即用）。
+2. 解压到本地固定目录。
+3. 双击运行目录中的 `安装到Magpie.cmd`。
+4. 打开 Magpie，在左侧边栏点击 **「代理」**，导入订阅并开启右上角总开关即可。
+
+### 方式二：命令行安装（源码版）
+
+1. 下载 `magpie-proxy-v*-source.zip` 并解压，或克隆本仓库：
+   ```powershell
+   git clone https://github.com/cion771/magpie-proxy.git
+   ```
+2. 执行安装命令：
+   ```powershell
+   magpie plugin add <插件目录路径>
+   ```
+3. 如需使用订阅节点，请自行将官方 `mihomo.exe`（macOS/Linux 为 `mihomo`）放入以下任一位置，或在插件「设置与日志」中手动指定路径：
+   - 插件目录下的 `bin/mihomo.exe`
+   - 数据目录 `~/.config/magpie/magpie-proxy/bin/mihomo.exe`
+   - 系统 `PATH`
+
+### 卸载
+
+卸载前建议先在插件页面点击 **「停用并还原原设置」**，然后运行 `卸载Magpie代理插件.cmd` 或执行：
 
 ```powershell
-magpie plugin add E:\md\Antigravity\代理\magpie-proxy
-```
-
-安装后在 Magpie 左侧边栏打开 **「代理」** 页面即可使用。
-
-### Mihomo 二进制自动发现顺序
-
-1. 插件设置中指定的 `mihomoPath`
-2. 插件目录下的 `bin/mihomo.exe`（或 macOS/Linux 下的 `bin/mihomo`）
-3. 插件数据目录 `~/.config/magpie/magpie-proxy/bin/mihomo.exe`
-4. 插件 `assets/mihomo.exe.gz` 或同工作区 `../FlowGate/src-tauri/assets/mihomo.exe.gz`（首次自动解压）
-5. 系统 `PATH` 中的 `mihomo` / `clash-meta`
-
-### 插件选项（可选）
-
-```powershell
-magpie plugin options magpie-proxy '{"port":13488,"proxyPort":17890,"mihomoPath":""}'
-```
-
-## 本地独立调试与测试
-
-```powershell
-# 运行全套单元测试与端到端隔离测试
-npm test
-
-# 独立启动管理界面（默认 http://127.0.0.1:13488）
-npm start
+magpie plugin remove magpie-proxy
 ```

@@ -141,7 +141,7 @@ test('Mihomo 更新失败回滚时恢复原主出口与专用监听端口', asyn
     subscriptions: [{ id: node.subId, name: 'rb', url: '', updatedAt: 1, nodeNames: ['A'] }], pinnedNodes: [node] }, dir);
   const before = await engine.toggle(true);
   assert.equal(before.runtime.running, true);
-  assert.equal(Object.keys(before.runtime.dedicatedPorts).length, 1);
+  assert.equal(Object.keys(before.runtime.routeUsers).length, 1);
   const blocker = createTcpServer();
   await new Promise(resolve => blocker.listen(0, '127.0.0.1', resolve));
   t.after(() => blocker.close());
@@ -149,7 +149,7 @@ test('Mihomo 更新失败回滚时恢复原主出口与专用监听端口', asyn
   const after = await engine.getState();
   assert.equal(after.runtime.running, true);
   assert.equal(after.config.proxyPort, proxyPort);
-  assert.deepEqual(after.runtime.dedicatedPorts, before.runtime.dedicatedPorts);
+  assert.deepEqual(after.runtime.routeUsers, before.runtime.routeUsers);
   assert.equal(after.runtime.targetSynced, true);
   assert.equal(after.magpie.proxy, '@mp_main');
   assert.equal((await readFile(join(dir, 'magpie-proxy', 'config.json'), 'utf8')).includes(`"proxyPort": ${blocker.address().port}`), false);

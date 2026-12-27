@@ -48,9 +48,15 @@ test("Mihomo 运行时配置严格仅监听 127.0.0.1 且关闭 allow-lan 与 TU
     assert.equal(plan.doc["bind-address"], "127.0.0.1");
     assert.equal(plan.doc.tun.enable, false);
     assert.ok(plan.secret.length >= 16);
-    // mp_main_mixed + mp_ded_0 (pinned node) + mp_probe_mixed (authenticated internal probe)
-    assert.equal(plan.doc.listeners.length, 3);
-    assert.ok(plan.doc.listeners.some((l) => l.name === "mp_probe_mixed" && Array.isArray(l.users) && l.users.length > 0));
+    // Single shared gateway listener mp_main_mixed with IN-USER routing & auth
+    assert.equal(plan.doc.listeners.length, 1);
+    const mainListener = plan.doc.listeners[0];
+    assert.equal(mainListener.name, "mp_main_mixed");
+    assert.equal(mainListener.listen, "127.0.0.1");
+    assert.ok(mainListener.users.some((u) => u.username === "mp-main"));
+    assert.ok(mainListener.users.some((u) => u.username.startsWith("mp-n-")));
+    assert.ok(mainListener.users.some((u) => u.username.startsWith("p_")));
+    assert.ok(plan.doc.rules.some((r) => r.startsWith("IN-USER,mp-n-")));
     for (const l of plan.doc.listeners) {
       assert.equal(l.listen, "127.0.0.1");
     }

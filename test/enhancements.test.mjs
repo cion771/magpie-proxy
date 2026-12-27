@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { buildMihomoRuntimePlan, targetKey } from "../lib/mihomo.mjs";
+import { ProxyEngine } from "../lib/engine.mjs";
+import { readMagpieSettings } from "../lib/magpie-sync.mjs";
+import { buildMihomoRuntimePlan, findFreePort, MAIN_GATEWAY_USER, MihomoRunner, targetKey } from "../lib/mihomo.mjs";
 import { resolveOutboundInterface } from "../lib/network.mjs";
 import { buildExitIpGroups, isInFailoverCooldown, isPublicIPv4, targetCountryKey } from "../lib/probe.mjs";
 import { startServer, TOKEN_HEADER } from "../lib/server.mjs";
@@ -57,11 +60,13 @@ test("Mihomo 运行时配置包含显式 DNS、interface-name，并剥离订阅�
     assert.equal(plan.doc.proxies[0]["interface-name"], undefined);
     // 198.51.100.1 is non-public so no ip-group should be generated
     assert.equal(plan.exitIpGroups.length, 0);
-    // isolated probe listener exists and uses IN-USER rules
-    const probeListener = plan.doc.listeners.find((l) => l.name === "mp_probe_mixed");
-    assert.ok(probeListener);
-    assert.equal(probeListener.listen, "127.0.0.1");
-    assert.ok(probeListener.users.length >= 2);
+    // single shared listener hosts both named route users and internal probe users
+    assert.equal(plan.doc.listeners.length, 1);
+    const mainListener = plan.doc.listeners[0];
+    assert.equal(mainListener.name, "mp_main_mixed");
+    assert.equal(mainListener.listen, "127.0.0.1");
+    assert.ok(mainListener.users.some((u) => u.username === "mp-main"));
+    assert.ok(mainListener.users.some((u) => u.username.startsWith("p_")));
     assert.ok(plan.doc.rules.some((r) => r.startsWith("IN-USER,p_")));
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
@@ -252,6 +257,143 @@ test("HTTP API 新增路由鉴权、流量查询清零及新设置字段保存",
     assert.equal(state.config.probeTargets[0].id, "openai");
   } finally {
     await handle.close();
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("真实 Mihomo 单端口 IN-USER 鉴权：未认证返回 407，携带 mp-main 可通过 CONNECT 访问本地直连目标", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "mp-inuser-e2e-"));
+  const targetSrv = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/plain" });
+    res.end("ok-in-user");
+  });
+  await new Promise((r) => targetSrv.listen(0, "127.0.0.1", r));
+  const targetPort = targetSrv.address().port;
+  const proxyPort = await findFreePort();
+  const runner = new MihomoRunner(tmpDir);
+
+  try {
+    await saveSubscriptionProxies(
+      "sub_e2e",
+      [{ name: "Dummy", type: "socks5", server: "127.0.0.1", port: 20444 }],
+      tmpDir,
+    );
+    const cfg = normalizeConfig({
+      enabled: true,
+      proxyPort,
+      interfaceMode: "none",
+      subscriptions: [{ id: "sub_e2e", name: "E2E", url: "", nodeNames: ["Dummy"] }],
+      mainTarget: { kind: "node", subId: "sub_e2e", nodeName: "Dummy" },
+    });
+    const plan = await runner.start(cfg);
+    assert.equal(plan.doc.listeners.length, 1);
+
+    const tryConnect = (authHeader) => new Promise((resolve, reject) => {
+      const headers = { Host: `127.0.0.1:${targetPort}` };
+      if (authHeader) headers["Proxy-Authorization"] = authHeader;
+      const req = http.request({
+        host: "127.0.0.1",
+        port: proxyPort,
+        method: "CONNECT",
+        path: `127.0.0.1:${targetPort}`,
+        headers,
+        timeout: 4000,
+      });
+      req.on("connect", (res, sock) => {
+        sock.destroy();
+        resolve(res.statusCode);
+      });
+      req.on("response", (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+
+    const unauthStatus = await tryConnect("");
+    assert.equal(unauthStatus, 407);
+
+    const authHeader = `Basic ${Buffer.from(`${MAIN_GATEWAY_USER}:${cfg.gatewayPassword}`).toString("base64")}`;
+    const authedStatus = await tryConnect(authHeader);
+    assert.equal(authedStatus, 200);
+  } finally {
+    await runner.stop();
+    await new Promise((r) => targetSrv.close(r));
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("回归：迁移缺少 gatewayPassword 的旧配置时立即持久化且重启不轮换凭据", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "mp-migrate-pw-"));
+  const proxyPort = await findFreePort();
+  const dataDir = path.join(tmpDir, "magpie-proxy");
+  await mkdir(dataDir, { recursive: true });
+  await saveSubscriptionProxies(
+    "sub_mig",
+    [{ name: "Node A", type: "socks5", server: "127.0.0.1", port: 20555 }],
+    tmpDir,
+  );
+  // 模拟旧版已启用配置：没有 gatewayPassword，且 magpieBackup.owned 已有 @mp_main
+  const legacyConfig = {
+    version: 1,
+    enabled: true,
+    proxyPort,
+    interfaceMode: "none",
+    mainTarget: { kind: "node", subId: "sub_mig", nodeName: "Node A" },
+    scopes: {
+      api: { mode: "follow", target: null },
+      plugin: { mode: "follow", target: null },
+      update: { mode: "follow", target: null },
+      sync: { mode: "keep", target: null },
+    },
+    rules: [],
+    externalProxies: [],
+    subscriptions: [{ id: "sub_mig", name: "Legacy", url: "", updatedAt: 1, nodeNames: ["Node A"] }],
+    syncNamedProxies: true,
+    pinnedNodes: [],
+    magpieBackup: {
+      proxy: "",
+      pluginProxy: "",
+      updateProxy: "",
+      syncProxy: "",
+      capturedAt: 1,
+      owned: {
+        proxy: { written: "@mp_main" },
+        pluginProxy: { written: "@mp_main" },
+        updateProxy: { written: "@mp_main" },
+      },
+    },
+  };
+  await writeFile(path.join(dataDir, "config.json"), JSON.stringify(legacyConfig, null, 2), "utf8");
+  await writeFile(
+    path.join(tmpDir, "settings.json"),
+    JSON.stringify({ proxy: "@mp_main", pluginProxy: "@mp_main", updateProxy: "@mp_main" }, null, 2),
+    "utf8",
+  );
+
+  const engine1 = new ProxyEngine({ configDir: tmpDir });
+  let engine2 = null;
+  try {
+    await engine1.init();
+    const saved1 = JSON.parse(await readFile(path.join(dataDir, "config.json"), "utf8"));
+    assert.ok(typeof saved1.gatewayPassword === "string" && saved1.gatewayPassword.length >= 16);
+    const settings1 = await readMagpieSettings(tmpDir);
+    const mpMain1 = settings1.proxies.find((p) => p.id === "mp_main");
+    assert.equal(mpMain1.pass, saved1.gatewayPassword);
+    await engine1.shutdown();
+
+    // 模拟宿主重启：再次加载配置并发布到 Magpie，凭据必须保持完全一致
+    engine2 = new ProxyEngine({ configDir: tmpDir });
+    await engine2.init();
+    const saved2 = JSON.parse(await readFile(path.join(dataDir, "config.json"), "utf8"));
+    const settings2 = await readMagpieSettings(tmpDir);
+    const mpMain2 = settings2.proxies.find((p) => p.id === "mp_main");
+    assert.equal(saved2.gatewayPassword, saved1.gatewayPassword);
+    assert.equal(mpMain2.pass, mpMain1.pass);
+  } finally {
+    await engine1.shutdown().catch(() => {});
+    if (engine2) await engine2.shutdown().catch(() => {});
     await rm(tmpDir, { recursive: true, force: true });
   }
 });
