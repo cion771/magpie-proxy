@@ -37,6 +37,7 @@
     <nav class="tabs" role="tablist" aria-label="功能分区">
       <button type="button" class="tab active" data-tab="overview">总览与用途</button>
       <button type="button" class="tab" data-tab="subscriptions">订阅与节点 <span class="count" id="cntNodes">0</span></button>
+      <button type="button" class="tab" data-tab="traffic">流量监控</button>
       <button type="button" class="tab" data-tab="external">外部代理 <span class="count" id="cntExternal">0</span></button>
       <button type="button" class="tab" data-tab="rules">分流规则 <span class="count" id="cntRules">0</span></button>
       <button type="button" class="tab" data-tab="settings">设置与日志</button>
@@ -138,11 +139,77 @@
           <div class="card-head">
             <div>
               <h2>已导入订阅与节点</h2>
-              <p class="muted">点击节点即可设为主出口；点击星标可将该节点同步为 Magpie 命名代理，供单个供应商或账号单独选用。</p>
+              <p class="muted">点击节点或同 IP 整合组即可设为主出口；点击星标可同步为 Magpie 命名代理。</p>
             </div>
-            <input id="nodeSearch" class="input search-input" placeholder="搜索节点名…">
+            <input id="nodeSearch" class="input search-input" placeholder="搜索节点名或 IP…">
+          </div>
+          <div id="probeProgressBox" class="probe-progress" hidden>
+            <div class="probe-progress-head">
+              <span id="probeProgressText">正在探测…</span>
+              <span id="probeProgressPct" class="mono">0%</span>
+            </div>
+            <div class="progress-track">
+              <div id="probeProgressFill" class="progress-fill" style="width:0%"></div>
+            </div>
           </div>
           <div id="subsContainer" class="subs-container"></div>
+        </div>
+      </section>
+
+      <!-- 2.5 流量监控 -->
+      <section class="panel" id="panel-traffic">
+        <div class="grid-4">
+          <div class="card stat-card">
+            <div class="stat-label">累计上传</div>
+            <div class="stat-value mono" id="trafficTotalUp">0 B</div>
+            <div class="stat-sub" id="trafficSpeedUp">↑ 0 B/s</div>
+          </div>
+          <div class="card stat-card">
+            <div class="stat-label">累计下载</div>
+            <div class="stat-value mono" id="trafficTotalDown">0 B</div>
+            <div class="stat-sub" id="trafficSpeedDown">↓ 0 B/s</div>
+          </div>
+          <div class="card stat-card">
+            <div class="stat-label">活跃连接</div>
+            <div class="stat-value mono" id="trafficActiveCount">0</div>
+            <div class="stat-sub" id="trafficUpdatedAt">—</div>
+          </div>
+          <div class="card stat-card">
+            <div class="stat-label">实时流状态</div>
+            <div class="stat-value" id="trafficStreamState">未运行</div>
+            <div class="stat-sub">仅统计 Mihomo 连接</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>出站节点流量排行</h2>
+              <p class="muted">按累计上下行流量汇总各节点与直连/规则出站。</p>
+            </div>
+            <div class="list-actions">
+              <button type="button" class="btn btn-ghost" id="btnTrafficRefresh">刷新</button>
+              <button type="button" class="btn btn-danger-ghost" id="btnTrafficReset">清零统计</button>
+            </div>
+          </div>
+          <div id="trafficOutboundList" class="item-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>最近连接</h2>
+              <p class="muted">展示最新 100 条活跃与历史连接记录。</p>
+            </div>
+            <div class="row-inline">
+              <label class="checkbox-label">
+                <input type="checkbox" id="trafficOnlyActive">
+                <span>仅活跃</span>
+              </label>
+              <input id="trafficSearch" class="input search-input" placeholder="搜索域名、节点或规则…">
+            </div>
+          </div>
+          <div id="trafficConnsWrap" class="table-wrap"></div>
         </div>
       </section>
 
@@ -278,12 +345,57 @@
               <input id="setMihomoPath" class="input" placeholder="例如：D:\tools\mihomo.exe 或留空自动发现">
             </div>
             <div class="field full">
+              <label for="setInterfaceSelect">防 TUN 回环：出站网卡（interface-name）</label>
+              <select id="setInterfaceSelect" class="input"></select>
+              <span class="muted" id="setInterfaceHint">绑定物理网卡直出，避免与本机 Clash/Mihomo TUN 冲突。</span>
+            </div>
+            <div class="field full">
+              <label class="checkbox-label">
+                <input type="checkbox" id="setMergeByExitIp">
+                <span>同出口 IP 多协议自动合并为 url-test 组（需先执行「测速并验 IP」）</span>
+              </label>
+            </div>
+            <div class="field full">
+              <label class="checkbox-label">
+                <input type="checkbox" id="setExcludeRisky">
+                <span>自动故障转移时避开高风控节点</span>
+              </label>
+            </div>
+            <div class="field full">
+              <label for="setRiskRules">高风控关键词规则（逗号分隔，匹配节点名/地区/ISP）</label>
+              <input id="setRiskRules" class="input" placeholder="香港, HK, 0.1倍, FDC, Aiyun, 印度, 土耳其, 韩国">
+            </div>
+            <div class="field full">
               <label class="checkbox-label">
                 <input type="checkbox" id="setSyncNamed">
                 <span>自动同步「分流主入口」、外部代理与星标订阅节点到 Magpie 命名代理列表</span>
               </label>
             </div>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>业务连通性探测与自动故障转移</h2>
+              <p class="muted">核验 AI 服务端点是否实际可达；可选在连续故障时自动切换健康节点。</p>
+            </div>
+            <div class="list-actions">
+              <select id="setAutoFailoverMode" class="input" style="width:auto">
+                <option value="off">自动转移：关闭</option>
+                <option value="same-region">自动转移：仅同区</option>
+                <option value="any">自动转移：允许跨区</option>
+              </select>
+              <button type="button" class="btn btn-ghost" id="btnFailoverCheck">立即检测主出口</button>
+            </div>
+          </div>
+          <div id="probeTargetsList" class="item-list"></div>
+          <div class="row-inline" style="margin-top:10px">
+            <input id="newProbeName" class="input" style="flex:0 1 180px" placeholder="名称，如 OpenAI API">
+            <input id="newProbeUrl" class="input grow" placeholder="https://api.openai.com/">
+            <button type="button" class="btn btn-primary" id="btnAddProbe">添加探测地址</button>
+          </div>
+          <div id="failoverLogBox" class="item-list" style="margin-top:12px" hidden></div>
         </div>
 
         <div class="card">

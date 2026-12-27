@@ -278,6 +278,103 @@ h2 {
   gap: 12px;
 }
 
+.grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.probe-progress {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--card-alt);
+  border: 1px solid var(--border);
+}
+
+.probe-progress-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+
+.progress-track, .bar-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.progress-fill, .bar-fill {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s ease;
+}
+
+.ip-group-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.node-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  font-size: 11px;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.traffic-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.traffic-table th,
+.traffic-table td {
+  text-align: left;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.traffic-table th {
+  color: var(--muted);
+  font-weight: 550;
+}
+
+.traffic-table td.host-col {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.outbound-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--card-alt);
+}
+
+.outbound-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .card {
   background: var(--card);
   border: 1px solid var(--border);
@@ -721,7 +818,7 @@ h2 {
 }
 
 @media (max-width: 780px) {
-  .grid-3, .form-grid, .snapshot-grid, .rule-add-grid, .scope-row {
+  .grid-3, .grid-4, .form-grid, .snapshot-grid, .rule-add-grid, .scope-row {
     grid-template-columns: 1fr;
   }
   .search-input { width: 100%; }
