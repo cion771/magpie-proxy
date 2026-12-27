@@ -1,0 +1,7 @@
+bin/mihomo.exe
+bin/mihomo
+node_modules/
+*.log
+*.bak
+*.tmp
+.DS_Store

@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="mp-token" content="__MAGPIE_PROXY_TOKEN__">
+  <meta name="mp-version" content="__MAGPIE_PROXY_VERSION__">
+  <title>Magpie Proxy</title>
+  <link rel="stylesheet" href="api/fonts.css">
+  <link rel="stylesheet" href="app.css?v=__MAGPIE_PROXY_VERSION__">
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-title">
+          <h1>Magpie Proxy</h1>
+          <span class="pill pill-muted mono" id="versionBadge">v__MAGPIE_PROXY_VERSION__</span>
+          <span class="pill pill-safe" title="只写入 Magpie 自身的 settings.json，绝不改动 Windows/macOS 系统代理，也不开启 TUN">
+            仅代理 Magpie 内部 · 不改系统代理
+          </span>
+        </div>
+        <p class="subtitle" id="statusLine">正在加载代理状态…</p>
+      </div>
+      <div class="top-actions">
+        <button type="button" class="btn btn-ghost" id="btnConnectivity">连通性检测</button>
+        <label class="switch-wrap" for="masterToggle">
+          <span class="switch-label" id="masterLabel">已关闭</span>
+          <input type="checkbox" id="masterToggle" role="switch">
+          <span class="switch-track"></span>
+        </label>
+      </div>
+    </header>
+
+    <div id="errorBanner" class="banner banner-err" hidden></div>
+
+    <nav class="tabs" role="tablist" aria-label="功能分区">
+      <button type="button" class="tab active" data-tab="overview">总览与用途</button>
+      <button type="button" class="tab" data-tab="subscriptions">订阅与节点 <span class="count" id="cntNodes">0</span></button>
+      <button type="button" class="tab" data-tab="external">外部代理 <span class="count" id="cntExternal">0</span></button>
+      <button type="button" class="tab" data-tab="rules">分流规则 <span class="count" id="cntRules">0</span></button>
+      <button type="button" class="tab" data-tab="settings">设置与日志</button>
+    </nav>
+
+    <main class="content">
+      <!-- 1. 总览与用途 -->
+      <section class="panel active" id="panel-overview">
+        <div class="grid-3">
+          <div class="card stat-card">
+            <div class="stat-label">引擎状态</div>
+            <div class="stat-value" id="statEngine">未运行</div>
+            <div class="stat-sub" id="statListen">—</div>
+          </div>
+          <div class="card stat-card">
+            <div class="stat-label">主分流默认出口</div>
+            <div class="stat-value truncate" id="statMainTarget">直连</div>
+            <div class="stat-sub">未命中规则的 Magpie 流量走向</div>
+          </div>
+          <div class="card stat-card">
+            <div class="stat-label">Mihomo 核心</div>
+            <div class="stat-value" id="statMihomo">检测中…</div>
+            <div class="stat-sub truncate" id="statMihomoSource">—</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>主代理默认出口</h2>
+              <p class="muted">选择默认出口节点或外部代理；Mihomo 运行时切换节点可零断连热生效。</p>
+            </div>
+          </div>
+          <div class="row-inline">
+            <select id="mainTargetSelect" class="input grow"></select>
+            <button type="button" class="btn btn-primary" id="btnApplyMainTarget">应用默认出口</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>按用途分流（Magpie 内部通道）</h2>
+              <p class="muted">分别控制 Magpie 的模型请求、插件下载、自身更新与同步备份走哪条通道。</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="btnSaveScopes">保存用途分流</button>
+          </div>
+          <div id="scopesList" class="scopes-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Magpie 当前生效快照</h2>
+              <p class="muted">实时读取 ~/.config/magpie/settings.json，确认仅作用于 Magpie 内部。</p>
+            </div>
+            <button type="button" class="btn btn-danger-ghost" id="btnRestoreMagpie">停用并还原原设置</button>
+          </div>
+          <div id="magpieSnapshot" class="snapshot-grid"></div>
+        </div>
+      </section>
+
+      <!-- 2. 订阅与节点 -->
+      <section class="panel" id="panel-subscriptions">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>导入订阅或节点链接</h2>
+              <p class="muted">支持 Clash YAML 订阅、Base64 订阅，或直接粘贴 vless / vmess / trojan / ss / hysteria2 / tuic 链接。</p>
+            </div>
+          </div>
+          <div id="subImportForm" class="form-grid">
+            <div class="field">
+              <label for="subName">订阅名称（可选）</label>
+              <input id="subName" class="input" placeholder="例如：主力机场 / 日本专线">
+            </div>
+            <div class="field">
+              <label for="subUrl">订阅链接（URL）</label>
+              <input id="subUrl" class="input" placeholder="https://example.com/sub?token=...">
+            </div>
+            <div class="field full">
+              <label for="subFetchProxy">拉取订阅时使用的代理（可选，订阅地址直连不通时可填，如 http://127.0.0.1:7890）</label>
+              <input id="subFetchProxy" class="input" placeholder="留空表示直连拉取">
+            </div>
+            <div class="field full">
+              <label for="subContent">或直接粘贴订阅内容 / 多行节点链接（填写此项时优先解析文本）</label>
+              <textarea id="subContent" class="input textarea" rows="3" placeholder="vless://...&#10;hysteria2://...&#10;或 Clash proxies: YAML"></textarea>
+            </div>
+            <div id="subImportError" class="banner banner-err full" hidden></div>
+            <div class="field-actions full">
+              <input type="file" id="subFileInput" accept=".yaml,.yml,.txt,.json,.conf" hidden>
+              <button type="button" class="btn btn-ghost" id="btnPickSubFile">从本地文件导入 (.yaml/.txt)</button>
+              <button type="button" class="btn btn-primary" id="btnImportSub">导入并解析节点</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>已导入订阅与节点</h2>
+              <p class="muted">点击节点即可设为主出口；点击星标可将该节点同步为 Magpie 命名代理，供单个供应商或账号单独选用。</p>
+            </div>
+            <input id="nodeSearch" class="input search-input" placeholder="搜索节点名…">
+          </div>
+          <div id="subsContainer" class="subs-container"></div>
+        </div>
+      </section>
+
+      <!-- 3. 外部代理 -->
+      <section class="panel" id="panel-external">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>添加外部 HTTP / SOCKS5 代理</h2>
+              <p class="muted">已有本地或局域网/远程代理端口？直接接入，同样支持域名分流与按用途分配（无 mihomo 也能运行）。</p>
+            </div>
+          </div>
+          <div id="extForm" class="form-grid">
+            <div class="field">
+              <label for="extName">名称</label>
+              <input id="extName" class="input" placeholder="例如：本地 Clash 7890">
+            </div>
+            <div class="field">
+              <label for="extProto">协议</label>
+              <select id="extProto" class="input">
+                <option value="http">HTTP</option>
+                <option value="socks5">SOCKS5</option>
+                <option value="https">HTTPS</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="extHost">主机地址</label>
+              <input id="extHost" class="input" placeholder="127.0.0.1" value="127.0.0.1">
+            </div>
+            <div class="field">
+              <label for="extPort">端口</label>
+              <input id="extPort" class="input" type="number" min="1" max="65535" placeholder="7890">
+            </div>
+            <div class="field">
+              <label for="extUser">用户名（可选）</label>
+              <input id="extUser" class="input" placeholder="留空表示无认证">
+            </div>
+            <div class="field">
+              <label for="extPass">密码（可选）</label>
+              <input id="extPass" class="input" type="password" placeholder="留空表示无认证">
+            </div>
+            <div id="extFormError" class="banner banner-err full" hidden></div>
+            <div class="field full check-row">
+              <label class="checkbox-label">
+                <input type="checkbox" id="extSync" checked>
+                <span>同步为 Magpie 命名代理（可在 Magpie 供应商/账号设置里直接下拉选择）</span>
+              </label>
+              <button type="button" class="btn btn-primary" id="btnAddExt">添加外部代理</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>外部代理列表</h2>
+              <p class="muted">支持一键测速、设为主出口或删除。</p>
+            </div>
+          </div>
+          <div id="externalList" class="item-list"></div>
+        </div>
+      </section>
+
+      <!-- 4. 分流规则 -->
+      <section class="panel" id="panel-rules">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>快速添加常用规则</h2>
+              <p class="muted">支持从当前 Magpie 已配置供应商或常见 AI 模型域名一键生成分流规则。</p>
+            </div>
+          </div>
+          <div id="magpieProvidersBar" class="chip-section" hidden>
+            <div class="chip-title">当前 Magpie 供应商</div>
+            <div id="magpieProvidersChips" class="chip-wrap"></div>
+          </div>
+          <div class="chip-section">
+            <div class="chip-title">常用 AI 供应商模板</div>
+            <div id="presetChips" class="chip-wrap"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>自定义分流规则</h2>
+              <p class="muted">按从上到下顺序匹配，第一条命中生效；所有局域网与 127.0.0.1 请求自动直连。</p>
+            </div>
+          </div>
+          <div id="ruleForm" class="rule-add-grid">
+            <input id="ruleName" class="input" placeholder="规则备注（如 Claude 走日本节点）">
+            <select id="ruleType" class="input">
+              <option value="domain-suffix">域名后缀 (DOMAIN-SUFFIX)</option>
+              <option value="domain">精确域名 (DOMAIN)</option>
+              <option value="domain-keyword">域名关键词 (DOMAIN-KEYWORD)</option>
+              <option value="ip-cidr">IP 段 (IP-CIDR)</option>
+            </select>
+            <input id="rulePattern" class="input" placeholder="如 anthropic.com">
+            <select id="ruleAction" class="input">
+              <option value="proxy">走主代理</option>
+              <option value="direct">直连 (DIRECT)</option>
+              <option value="target">指定出口…</option>
+              <option value="reject">拒绝 (REJECT)</option>
+            </select>
+            <select id="ruleTarget" class="input" hidden></select>
+            <button type="button" class="btn btn-primary" id="btnAddRule">添加规则</button>
+          </div>
+          <div id="rulesList" class="item-list"></div>
+        </div>
+      </section>
+
+      <!-- 5. 设置与日志 -->
+      <section class="panel" id="panel-settings">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>核心与端口设置</h2>
+              <p class="muted">所有本地代理仅绑定 127.0.0.1，不会暴露到局域网，也不会影响系统内其他软件。</p>
+            </div>
+            <button type="button" class="btn btn-primary" id="btnSaveSettings">保存设置</button>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="setProxyPort">本地混合代理端口（127.0.0.1）</label>
+              <input id="setProxyPort" class="input" type="number" min="1024" max="65500">
+            </div>
+            <div class="field">
+              <label for="setTestUrl">节点测速 URL</label>
+              <input id="setTestUrl" class="input" placeholder="http://www.gstatic.com/generate_204">
+            </div>
+            <div class="field full">
+              <label for="setMihomoPath">自定义 Mihomo 二进制路径（留空自动探测本插件 / FlowGate / PATH）</label>
+              <input id="setMihomoPath" class="input" placeholder="例如：D:\tools\mihomo.exe 或留空自动发现">
+            </div>
+            <div class="field full">
+              <label class="checkbox-label">
+                <input type="checkbox" id="setSyncNamed">
+                <span>自动同步「分流主入口」、外部代理与星标订阅节点到 Magpie 命名代理列表</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>内核诊断与日志</h2>
+              <p class="muted" id="mihomoPathInfo">Mihomo 路径信息</p>
+            </div>
+            <button type="button" class="btn btn-ghost" id="btnRefreshLogs">刷新状态</button>
+          </div>
+          <pre id="logsBox" class="logs-box">暂无日志</pre>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="app.js?v=__MAGPIE_PROXY_VERSION__"></script>
+</body>
+</html>
