@@ -5,6 +5,11 @@
   let state = null;
   let activeTab = "overview";
   let nodeFilter = "";
+  let trafficFilter = "";
+  let trafficOnlyActive = false;
+  let probeTargetsDraft = null;
+  let trafficTimer = null;
+  let probePollTimer = null;
   let toastTimer = null;
 
   // 1. 继承 Magpie 传入的主题与设计令牌（兼容桌面窗口与 magpie web）
@@ -154,6 +159,7 @@
     if (!target || target.kind === "direct") return "direct";
     if (target.kind === "external") return `ext:${target.id}`;
     if (target.kind === "node") return `node:${target.subId}\0${target.nodeName}`;
+    if (target.kind === "ip-group") return `ipgrp:${target.subId}\0${target.ip}`;
     return "direct";
   }
 
@@ -165,6 +171,11 @@
       const rest = val.slice(5);
       const sep = rest.indexOf("\0");
       if (sep > 0) return { kind: "node", subId: rest.slice(0, sep), nodeName: rest.slice(sep + 1) };
+    }
+    if (val.startsWith("ipgrp:")) {
+      const rest = val.slice(6);
+      const sep = rest.indexOf("\0");
+      if (sep > 0) return { kind: "ip-group", subId: rest.slice(0, sep), ip: rest.slice(sep + 1) };
     }
     return null;
   }
@@ -178,7 +189,27 @@
     if (target.kind === "node") {
       return `订阅节点 · ${target.nodeName}`;
     }
+    if (target.kind === "ip-group") {
+      return `同 IP 组 · ${target.ip}`;
+    }
     return "未知出口";
+  }
+
+  function matchNodeRiskClient(nodeName, exitCheck) {
+    const rules = state?.config?.riskExcludeRules || [];
+    if (!Array.isArray(rules) || !rules.length) return "";
+    const fields = [nodeName, exitCheck?.country, exitCheck?.countryCode, exitCheck?.region, exitCheck?.city, exitCheck?.isp, exitCheck?.ip]
+      .filter((v) => v != null && String(v).trim() !== "")
+      .map((v) => String(v).toLowerCase());
+    for (const rule of rules) {
+      const token = String(rule || "").trim();
+      if (token && fields.some((f) => f.includes(token.toLowerCase()))) return token;
+    }
+    return "";
+  }
+
+  function formatSpeed(bps) {
+    return `${formatBytes(bps)}/s`;
   }
 
   function isActualTarget(target) {
@@ -218,6 +249,18 @@
         const opt = document.createElement("option");
         opt.value = `ext:${ext.id}`;
         opt.textContent = `${ext.name} (${ext.protocol}://${ext.host}:${ext.port})`;
+        grp.appendChild(opt);
+      }
+      selectEl.appendChild(grp);
+    }
+    const ipGroups = state?.exitIpGroups || [];
+    if (ipGroups.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = "同 IP 多协议组 (url-test)";
+      for (const g of ipGroups) {
+        const opt = document.createElement("option");
+        opt.value = g.key;
+        opt.textContent = `${g.name} · ${g.ip} (${g.members.length} 协议)`;
         grp.appendChild(opt);
       }
       selectEl.appendChild(grp);
@@ -311,9 +354,151 @@
 
     renderOverview();
     renderSubscriptions();
+    renderTraffic();
     renderExternalProxies();
     renderRules();
     renderSettings();
+  }
+
+  function renderProbeProgress(progress) {
+    const box = document.getElementById("probeProgressBox");
+    if (!box) return;
+    if (!progress || !progress.running) {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    document.getElementById("probeProgressText").textContent = progress.text || "正在探测…";
+    const pct = typeof progress.percent === "number" ? progress.percent : 0;
+    document.getElementById("probeProgressPct").textContent = `${pct}%`;
+    document.getElementById("probeProgressFill").style.width = `${pct}%`;
+  }
+
+  function renderTraffic() {
+    const tr = state?.traffic || {};
+    const isMihomoRunning = state?.runtime?.mode === "mihomo" && state?.runtime?.running;
+    document.getElementById("trafficTotalUp").textContent = formatBytes(tr.totalUpload || 0);
+    document.getElementById("trafficTotalDown").textContent = formatBytes(tr.totalDownload || 0);
+    document.getElementById("trafficSpeedUp").textContent = `↑ ${formatSpeed(tr.upSpeed || 0)}`;
+    document.getElementById("trafficSpeedDown").textContent = `↓ ${formatSpeed(tr.downSpeed || 0)}`;
+    document.getElementById("trafficActiveCount").textContent = String(tr.activeConns || 0);
+    document.getElementById("trafficUpdatedAt").textContent = tr.updatedAt ? new Date(tr.updatedAt).toLocaleTimeString() : "暂无数据";
+    document.getElementById("trafficStreamState").textContent = isMihomoRunning ? "监控中" : "未运行";
+
+    const obEl = document.getElementById("trafficOutboundList");
+    obEl.innerHTML = "";
+    const outbounds = Array.isArray(tr.byOutbound) ? tr.byOutbound : [];
+    if (!outbounds.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "暂无流量统计。启用 Mihomo 代理并产生请求后将自动记录。";
+      obEl.appendChild(empty);
+    } else {
+      const maxTotal = Math.max(1, ...outbounds.map((o) => (Number(o.upload) || 0) + (Number(o.download) || 0)));
+      for (const ob of outbounds) {
+        const total = (Number(ob.upload) || 0) + (Number(ob.download) || 0);
+        const pct = total > 0 ? Math.max(3, Math.round((total / maxTotal) * 100)) : 0;
+        const row = document.createElement("div");
+        row.className = "outbound-row";
+
+        const top = document.createElement("div");
+        top.className = "outbound-top";
+        const left = document.createElement("div");
+        const title = document.createElement("b");
+        title.textContent = ob.name || ob.id;
+        left.appendChild(title);
+        if (ob.activeConns > 0) {
+          const pill = document.createElement("span");
+          pill.className = "pill pill-safe";
+          pill.style.marginLeft = "8px";
+          pill.textContent = `${ob.activeConns} 活跃`;
+          left.appendChild(pill);
+        }
+        const right = document.createElement("span");
+        right.className = "mono muted";
+        right.textContent = `总 ${formatBytes(total)} · ↑ ${formatBytes(ob.upload)} / ↓ ${formatBytes(ob.download)}` +
+          ((ob.upSpeed || ob.downSpeed) ? ` · 实时 ↑${formatSpeed(ob.upSpeed)} ↓${formatSpeed(ob.downSpeed)}` : "");
+        top.append(left, right);
+
+        const track = document.createElement("div");
+        track.className = "bar-track";
+        const fill = document.createElement("div");
+        fill.className = "bar-fill";
+        fill.style.width = `${pct}%`;
+        track.appendChild(fill);
+
+        row.append(top, track);
+        obEl.appendChild(row);
+      }
+    }
+
+    const wrap = document.getElementById("trafficConnsWrap");
+    wrap.innerHTML = "";
+    const q = trafficFilter.trim().toLowerCase();
+    const conns = (tr.recentConnections || []).filter((c) => {
+      if (trafficOnlyActive && !c.active) return false;
+      if (!q) return true;
+      return `${c.host || ""} ${c.outbound || ""} ${c.rule || ""} ${c.chain || ""}`.toLowerCase().includes(q);
+    });
+    if (!conns.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty";
+      empty.textContent = "没有匹配的连接记录。";
+      wrap.appendChild(empty);
+      return;
+    }
+
+    const table = document.createElement("table");
+    table.className = "traffic-table";
+    const thead = document.createElement("thead");
+    const hr = document.createElement("tr");
+    for (const h of ["状态", "目标域名", "出站", "规则", "上传", "下载", "速度"]) {
+      const th = document.createElement("th");
+      th.textContent = h;
+      hr.appendChild(th);
+    }
+    thead.appendChild(hr);
+
+    const tbody = document.createElement("tbody");
+    for (const c of conns.slice(0, 60)) {
+      const trEl = document.createElement("tr");
+      const tdState = document.createElement("td");
+      const sp = document.createElement("span");
+      sp.className = c.active ? "pill pill-safe" : "pill pill-muted";
+      sp.textContent = c.active ? "活跃" : "结束";
+      tdState.appendChild(sp);
+
+      const tdHost = document.createElement("td");
+      tdHost.className = "mono host-col";
+      tdHost.title = c.host || "";
+      tdHost.textContent = c.host || "—";
+
+      const tdOut = document.createElement("td");
+      tdOut.textContent = c.outbound || "—";
+
+      const tdRule = document.createElement("td");
+      tdRule.className = "mono muted";
+      tdRule.textContent = c.rule || "—";
+
+      const tdUp = document.createElement("td");
+      tdUp.className = "mono";
+      tdUp.textContent = formatBytes(c.upload || 0);
+
+      const tdDown = document.createElement("td");
+      tdDown.className = "mono";
+      tdDown.textContent = formatBytes(c.download || 0);
+
+      const tdSpd = document.createElement("td");
+      tdSpd.className = "mono muted";
+      tdSpd.textContent = c.active && ((c.upSpeed || 0) > 0 || (c.downSpeed || 0) > 0)
+        ? `↑${formatSpeed(c.upSpeed)} ↓${formatSpeed(c.downSpeed)}`
+        : "—";
+
+      trEl.append(tdState, tdHost, tdOut, tdRule, tdUp, tdDown, tdSpd);
+      tbody.appendChild(trEl);
+    }
+    table.append(thead, tbody);
+    wrap.appendChild(table);
   }
 
   function renderOverview() {
@@ -448,10 +633,16 @@
       return;
     }
 
+    renderProbeProgress(state.probeProgress);
+
     const pinnedSet = new Set((state.config.pinnedNodes || []).map((p) => `${p.subId}\0${p.nodeName}`));
     const mainKey = targetKey(state.config.mainTarget);
     const actualKey = state.runtime?.actualMainTarget ? targetKey(state.runtime.actualMainTarget) : null;
     const filter = nodeFilter.trim().toLowerCase();
+    const exitChecks = state.exitChecks || {};
+    const serviceChecks = state.serviceChecks || {};
+    const enabledProbes = (state.config.probeTargets || []).filter((p) => p.enabled !== false);
+    const allIpGroups = state.exitIpGroups || [];
 
     for (const sub of subs) {
       const block = document.createElement("div");
@@ -488,7 +679,7 @@
         btnTestAll.disabled = true;
         btnTestAll.textContent = "测速中…";
         try {
-          const res = await api("api/test-delay", { method: "POST", body: { subId: sub.id, all: true } });
+          const res = await api("api/test-delay", { method: "POST", body: { subId: sub.id, all: true }, timeoutMs: 60000 });
           state.delays = res.delays || state.delays;
           renderSubscriptions();
           showToast(`「${sub.name}」测速完成`);
@@ -500,6 +691,34 @@
         }
       });
       actions.appendChild(btnTestAll);
+
+      const btnProbeAll = document.createElement("button");
+      btnProbeAll.type = "button";
+      btnProbeAll.className = "btn btn-sm btn-primary";
+      btnProbeAll.textContent = "测速并验 IP";
+      btnProbeAll.addEventListener("click", async () => {
+        btnProbeAll.disabled = true;
+        btnProbeAll.textContent = "探测中…";
+        startProbePolling();
+        try {
+          const res = await api("api/probe/subscription", {
+            method: "POST",
+            body: { subId: sub.id, checkExits: true, checkServices: true },
+            timeoutMs: 180000,
+          });
+          if (res.state) state = res.state;
+          renderAll();
+          showToast(`「${sub.name}」延迟、出口 IP 与业务连通探测完成`);
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          stopProbePolling();
+          renderProbeProgress(null);
+          btnProbeAll.disabled = false;
+          btnProbeAll.textContent = "测速并验 IP";
+        }
+      });
+      actions.appendChild(btnProbeAll);
 
       if (sub.url) {
         const btnRefresh = document.createElement("button");
@@ -541,9 +760,49 @@
       header.append(titleWrap, actions);
       block.appendChild(header);
 
+      const subGroups = allIpGroups.filter((g) => g.subId === sub.id);
+      if (subGroups.length) {
+        const grpWrap = document.createElement("div");
+        grpWrap.className = "ip-group-grid";
+        for (const g of subGroups) {
+          const gTarget = { kind: "ip-group", subId: g.subId, ip: g.ip };
+          const gActual = actualKey === g.key;
+          const gCard = document.createElement("div");
+          gCard.className = `node-card${gActual ? " selected" : ""}`;
+          gCard.addEventListener("click", async () => {
+            try {
+              state = await api("api/main-target", { method: "POST", body: { target: gTarget } });
+              renderAll();
+              showToast(switchResultMessage(gTarget, `${g.name} (${g.ip})`));
+            } catch (err) {
+              showToast(err.message);
+            }
+          });
+          const gTop = document.createElement("div");
+          gTop.className = "node-top";
+          const gName = document.createElement("div");
+          gName.className = "node-name";
+          gName.textContent = g.name;
+          const gBadge = document.createElement("span");
+          gBadge.className = "pill pill-accent";
+          gBadge.textContent = `url-test · ${g.members.length} 协议`;
+          gTop.append(gName, gBadge);
+          const gMeta = document.createElement("div");
+          gMeta.className = "muted mono";
+          gMeta.textContent = `${g.ip}${g.exitIp?.country ? ` · ${g.exitIp.country}` : ""}`;
+          gCard.append(gTop, gMeta);
+          grpWrap.appendChild(gCard);
+        }
+        block.appendChild(grpWrap);
+      }
+
       const grid = document.createElement("div");
       grid.className = "node-grid";
-      const matchedNodes = (sub.nodeNames || []).filter((n) => !filter || n.toLowerCase().includes(filter));
+      const matchedNodes = (sub.nodeNames || []).filter((n) => {
+        if (!filter) return true;
+        const ex = exitChecks[`node:${sub.id}\0${n}`];
+        return n.toLowerCase().includes(filter) || String(ex?.ip || "").toLowerCase().includes(filter) || String(ex?.country || "").toLowerCase().includes(filter);
+      });
 
       for (const nodeName of matchedNodes) {
         const target = { kind: "node", subId: sub.id, nodeName };
@@ -598,9 +857,66 @@
           top.append(nameEl, starBtn);
         }
 
+        const metaRow = document.createElement("div");
+        metaRow.className = "node-meta";
+        const ex = exitChecks[key];
+        if (ex?.ip) {
+          const ipPill = document.createElement("span");
+          ipPill.className = "pill pill-muted mono";
+          ipPill.title = [ex.ip, ex.country, ex.region, ex.city, ex.isp].filter(Boolean).join(" · ");
+          ipPill.textContent = ex.country ? `${ex.ip} · ${ex.country}` : ex.ip;
+          metaRow.appendChild(ipPill);
+        }
+        const riskReason = matchNodeRiskClient(nodeName, ex);
+        if (riskReason) {
+          const rPill = document.createElement("span");
+          rPill.className = "pill pill-warn";
+          rPill.textContent = `风险: ${riskReason}`;
+          metaRow.appendChild(rPill);
+        }
+        const svcs = serviceChecks[key] || {};
+        for (const pt of enabledProbes) {
+          const sr = svcs[pt.id];
+          if (!sr) continue;
+          const sp = document.createElement("span");
+          sp.className = `pill ${sr.ok ? "pill-safe" : "pill-err"}`;
+          sp.title = sr.ok ? `${pt.name}: ${sr.ms} ms` : `${pt.name}: ${sr.err || "不可达"}`;
+          sp.textContent = `${pt.name.split("/")[0].trim()} ${sr.ok ? "✓" : "✕"}`;
+          metaRow.appendChild(sp);
+        }
+
         const foot = document.createElement("div");
         foot.className = "node-foot";
         const delayBadge = formatDelayBadge(state.delays?.[key]);
+
+        const btnWrap = document.createElement("div");
+        btnWrap.className = "list-actions";
+
+        const btnProbeOne = document.createElement("button");
+        btnProbeOne.type = "button";
+        btnProbeOne.className = "btn btn-sm btn-ghost";
+        btnProbeOne.textContent = "验 IP";
+        btnProbeOne.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          btnProbeOne.disabled = true;
+          btnProbeOne.textContent = "…";
+          try {
+            const res = await api("api/probe/target", {
+              method: "POST",
+              body: { target, checkExit: true, checkServices: true },
+              timeoutMs: 30000,
+            });
+            if (res.exitIp) state.exitChecks[res.key] = res.exitIp;
+            if (res.services) state.serviceChecks[res.key] = res.services;
+            renderSubscriptions();
+            showToast(res.exitIp?.ip ? `出口 IP：${res.exitIp.ip}` : "探测完成");
+          } catch (err) {
+            showToast(err.message);
+          } finally {
+            btnProbeOne.disabled = false;
+            btnProbeOne.textContent = "验 IP";
+          }
+        });
 
         const btnPing = document.createElement("button");
         btnPing.type = "button";
@@ -621,9 +937,12 @@
             btnPing.textContent = "测速";
           }
         });
-        foot.append(delayBadge, btnPing);
+        btnWrap.append(btnProbeOne, btnPing);
+        foot.append(delayBadge, btnWrap);
 
-        card.append(top, foot);
+        card.append(top);
+        if (metaRow.childNodes.length) card.append(metaRow);
+        card.append(foot);
         grid.appendChild(card);
       }
 
@@ -889,12 +1208,98 @@
     });
   }
 
+  function renderProbeTargetsList() {
+    const listEl = document.getElementById("probeTargetsList");
+    if (!listEl) return;
+    if (!probeTargetsDraft) {
+      probeTargetsDraft = (state?.config?.probeTargets || []).map((p) => ({ ...p }));
+    }
+    listEl.innerHTML = "";
+    const single = probeTargetsDraft.length <= 1;
+    probeTargetsDraft.forEach((pt, idx) => {
+      const row = document.createElement("div");
+      row.className = "list-row";
+      const main = document.createElement("div");
+      main.className = "list-main";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = pt.enabled !== false;
+      cb.addEventListener("change", () => {
+        probeTargetsDraft[idx].enabled = cb.checked;
+      });
+      const b = document.createElement("b");
+      b.textContent = pt.name;
+      const u = document.createElement("span");
+      u.className = "mono muted";
+      u.textContent = pt.url;
+      main.append(cb, b, u);
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn btn-sm btn-danger-ghost";
+      del.textContent = "删除";
+      del.disabled = single;
+      del.addEventListener("click", () => {
+        probeTargetsDraft.splice(idx, 1);
+        renderProbeTargetsList();
+      });
+      row.append(main, del);
+      listEl.appendChild(row);
+    });
+  }
+
   function renderSettings() {
-    const { config, mihomo, runtime } = state;
+    const { config, mihomo, runtime, network } = state;
     document.getElementById("setProxyPort").value = String(config.proxyPort || 17890);
     document.getElementById("setTestUrl").value = config.testUrl || "";
     document.getElementById("setMihomoPath").value = config.mihomoPath || "";
     document.getElementById("setSyncNamed").checked = config.syncNamedProxies !== false;
+    document.getElementById("setMergeByExitIp").checked = config.mergeByExitIp !== false;
+    document.getElementById("setExcludeRisky").checked = config.excludeRiskyNodes !== false;
+    document.getElementById("setRiskRules").value = Array.isArray(config.riskExcludeRules)
+      ? config.riskExcludeRules.join(", ")
+      : "";
+    document.getElementById("setAutoFailoverMode").value = config.autoFailoverMode || "off";
+
+    const ifaceSel = document.getElementById("setInterfaceSelect");
+    ifaceSel.innerHTML = "";
+    const curVal = config.interfaceMode === "none"
+      ? "__none__"
+      : (config.interfaceMode === "manual" && config.interfaceName ? `nic:${config.interfaceName}` : "__auto__");
+    const optAuto = document.createElement("option");
+    optAuto.value = "__auto__";
+    optAuto.textContent = "自动选择物理网卡（推荐，防 TUN 回环）";
+    ifaceSel.appendChild(optAuto);
+    for (const ic of network?.interfaces || []) {
+      const opt = document.createElement("option");
+      opt.value = `nic:${ic.name}`;
+      opt.textContent = `${ic.name} [${ic.physical ? "物理" : "虚拟/TUN"}${ic.ip ? ` · ${ic.ip}` : ""}]`;
+      ifaceSel.appendChild(opt);
+    }
+    const optNone = document.createElement("option");
+    optNone.value = "__none__";
+    optNone.textContent = "不绑定网卡（跟随系统默认路由）";
+    ifaceSel.appendChild(optNone);
+    ifaceSel.value = [...ifaceSel.options].some((o) => o.value === curVal) ? curVal : "__auto__";
+    document.getElementById("setInterfaceHint").textContent = `当前生效：${network?.effectiveInterface?.label || "自动"}`;
+
+    probeTargetsDraft = (config.probeTargets || []).map((p) => ({ ...p }));
+    renderProbeTargetsList();
+
+    const foBox = document.getElementById("failoverLogBox");
+    const foLogs = state.failoverLog || [];
+    foBox.hidden = foLogs.length === 0;
+    foBox.innerHTML = "";
+    for (const entry of foLogs.slice(0, 8)) {
+      const row = document.createElement("div");
+      row.className = "list-row";
+      const msg = document.createElement("span");
+      msg.textContent = `${entry.from} → ${entry.to}（${entry.reason || "异常"}）`;
+      const ts = document.createElement("span");
+      ts.className = "muted mono";
+      ts.textContent = entry.at ? new Date(entry.at).toLocaleTimeString() : "";
+      row.append(msg, ts);
+      foBox.appendChild(row);
+    }
 
     const info = mihomo.available
       ? `当前已就绪：${mihomo.path}（来源：${mihomo.source}）`
@@ -937,6 +1342,44 @@
 
   // ---- 事件绑定 ----
 
+  function stopTrafficPolling() {
+    if (trafficTimer) {
+      clearInterval(trafficTimer);
+      trafficTimer = null;
+    }
+  }
+
+  function startTrafficPolling() {
+    stopTrafficPolling();
+    trafficTimer = setInterval(async () => {
+      if (activeTab !== "traffic" || document.hidden) return;
+      try {
+        const res = await api("api/traffic");
+        if (state && res.traffic) {
+          state.traffic = res.traffic;
+          renderTraffic();
+        }
+      } catch {}
+    }, 1500);
+  }
+
+  function stopProbePolling() {
+    if (probePollTimer) {
+      clearInterval(probePollTimer);
+      probePollTimer = null;
+    }
+  }
+
+  function startProbePolling() {
+    stopProbePolling();
+    probePollTimer = setInterval(async () => {
+      try {
+        const res = await api("api/traffic");
+        renderProbeProgress(res.probeProgress);
+      } catch {}
+    }, 600);
+  }
+
   for (const tabBtn of document.querySelectorAll(".tab")) {
     tabBtn.addEventListener("click", () => {
       activeTab = tabBtn.dataset.tab;
@@ -944,8 +1387,99 @@
       for (const p of document.querySelectorAll(".panel")) {
         p.classList.toggle("active", p.id === `panel-${activeTab}`);
       }
+      if (activeTab === "traffic") {
+        api("api/traffic").then((res) => {
+          if (state && res.traffic) {
+            state.traffic = res.traffic;
+            renderTraffic();
+          }
+        }).catch(() => {});
+        startTrafficPolling();
+      } else {
+        stopTrafficPolling();
+      }
     });
   }
+
+  document.getElementById("trafficSearch").addEventListener("input", (ev) => {
+    trafficFilter = ev.target.value || "";
+    renderTraffic();
+  });
+
+  document.getElementById("trafficOnlyActive").addEventListener("change", (ev) => {
+    trafficOnlyActive = ev.target.checked;
+    renderTraffic();
+  });
+
+  document.getElementById("btnTrafficRefresh").addEventListener("click", async () => {
+    try {
+      const res = await api("api/traffic");
+      if (state && res.traffic) {
+        state.traffic = res.traffic;
+        renderTraffic();
+        showToast("流量统计已刷新");
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  document.getElementById("btnTrafficReset").addEventListener("click", async () => {
+    try {
+      const res = await api("api/traffic/reset", { method: "POST", body: {} });
+      if (state && res.traffic) {
+        state.traffic = res.traffic;
+        renderTraffic();
+        showToast("已清零流量统计");
+      }
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  document.getElementById("btnAddProbe").addEventListener("click", () => {
+    const url = document.getElementById("newProbeUrl").value.trim();
+    const name = document.getElementById("newProbeName").value.trim();
+    if (!/^https?:\/\//i.test(url)) {
+      showToast("请输入合法的 http:// 或 https:// 地址");
+      return;
+    }
+    if (!probeTargetsDraft) probeTargetsDraft = [];
+    probeTargetsDraft.push({
+      id: `custom_${Date.now().toString(36)}`,
+      name: name || url.replace(/^https?:\/\//i, "").split("/")[0],
+      url,
+      enabled: true,
+      providers: [],
+    });
+    document.getElementById("newProbeName").value = "";
+    document.getElementById("newProbeUrl").value = "";
+    renderProbeTargetsList();
+    showToast("已添加到底部列表，点击「保存设置」生效");
+  });
+
+  document.getElementById("btnFailoverCheck").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    btn.textContent = "检测中…";
+    try {
+      const res = await api("api/failover/check", {
+        method: "POST",
+        body: { autoSwitch: document.getElementById("setAutoFailoverMode").value !== "off" },
+        timeoutMs: 45000,
+      });
+      if (res.state) {
+        state = res.state;
+        renderAll();
+      }
+      showToast(res.message || "检测完成");
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "立即检测主出口";
+    }
+  });
 
   document.getElementById("masterToggle").addEventListener("change", async (ev) => {
     const want = ev.target.checked;
@@ -1181,6 +1715,9 @@
   });
 
   document.getElementById("btnSaveSettings").addEventListener("click", async () => {
+    const ifaceVal = document.getElementById("setInterfaceSelect").value;
+    const interfaceMode = ifaceVal === "__none__" ? "none" : (ifaceVal.startsWith("nic:") ? "manual" : "auto");
+    const interfaceName = interfaceMode === "manual" ? ifaceVal.slice(4) : "";
     try {
       state = await api("api/settings", {
         method: "PUT",
@@ -1189,6 +1726,13 @@
           testUrl: document.getElementById("setTestUrl").value.trim(),
           mihomoPath: document.getElementById("setMihomoPath").value.trim(),
           syncNamedProxies: document.getElementById("setSyncNamed").checked,
+          interfaceMode,
+          interfaceName,
+          mergeByExitIp: document.getElementById("setMergeByExitIp").checked,
+          excludeRiskyNodes: document.getElementById("setExcludeRisky").checked,
+          riskExcludeRules: document.getElementById("setRiskRules").value,
+          probeTargets: probeTargetsDraft || undefined,
+          autoFailoverMode: document.getElementById("setAutoFailoverMode").value,
         },
       });
       renderAll();

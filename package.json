@@ -1,6 +1,6 @@
 {
   "name": "magpie-proxy",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Magpie 专属代理插件：只代理 Magpie 内部网络连接，支持订阅/节点（mihomo）、外部 HTTP/SOCKS5 代理、按用途与域名分流及 Magpie 命名代理同步，绝不修改系统代理。",
   "type": "module",
   "main": "./index.mjs",
